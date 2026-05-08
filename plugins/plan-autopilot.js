@@ -2,22 +2,21 @@
  * Plan Autopilot Plugin for OpenCode CLI
  * 
  * Enables High Planner agent to autonomously execute all phases in plan.md
- * until completion. Handles state persistence, compacting recovery, and
- * Telegram notifications for errors/completion.
+ * until completion. Uses message.updated hook to trigger between phases.
  * 
  * Location: ~/.config/opencode/plugins/plan-autopilot.js
- * Version: 1.0.0
+ * Version: 2.0.0
  */
 
 // ==================== CONFIGURATION ====================
-// TELEGRAM CONFIG - UPDATE THESE VALUES
-const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "8557467975:AAGP0ijmIfVKUr_XoyeMBFkvmMYd55QpOpI";
-const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID || "7549362106";
+const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "YOUR_BOT_TOKEN_HERE";
+const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID || "YOUR_CHAT_ID_HERE";
 
 // PLUGIN CONFIG
 const PLAN_FILE = "plan.md";
 const MAX_RETRY_COUNT = 3;
-const DEBUG = true; // Set to false in production
+const PHASE_COMPLETE_DELAY = 2000; // ms to wait before triggering next phase
+const DEBUG = true;
 
 // ==================== STATE MANAGEMENT ====================
 const sessions = new Map();
@@ -31,6 +30,8 @@ function getState(sessionId) {
       lastTrigger: null,
       retryCount: 0,
       notificationSent: false,
+      lastMessageContent: null,
+      phaseInProgress: false,
     };
     sessions.set(sessionId, state);
   }
@@ -199,9 +200,55 @@ function allPhasesComplete(plan) {
   return plan.phases.every(p => p.allCompleted || p.status === "completed");
 }
 
+// ==================== MESSAGE PATTERN DETECTION ====================
+function detectPhaseCompletion(content) {
+  if (!content) return null;
+  
+  const text = typeof content === 'string' ? content : JSON.stringify(content);
+  
+  // Pattern 1: "SONRAKİ_FAZ: [Phase Name]"
+  const nextPhaseMatch = text.match(/SONRAKİ_FAZ:\s*([^\n]+)/i);
+  if (nextPhaseMatch) {
+    return {
+      type: 'next_phase',
+      phaseName: nextPhaseMatch[1].trim(),
+    };
+  }
+  
+  // Pattern 2: "TÜM_FAZLAR_TAMAMLANDI"
+  if (text.includes("TÜM_FAZLAR_TAMAMLANDI")) {
+    return { type: 'all_complete' };
+  }
+  
+  // Pattern 3: Phase completed indicators (Turkish and English)
+  const phaseCompletePatterns = [
+    /Phase \d+.*tamamlandı/i,
+    /Faz \d+.*tamamlandı/i,
+    /Phase \d+.*completed/i,
+    /Phase \d+.*bitti/i,
+  ];
+  
+  for (const pattern of phaseCompletePatterns) {
+    if (pattern.test(text)) {
+      return { type: 'phase_complete' };
+    }
+  }
+  
+  // Pattern 4: Error indicator
+  if (text.includes("HATA_OLUŞTU") || text.includes("ERROR:")) {
+    const errorMatch = text.match(/HATA_OLUŞTU:\s*(.+)/i) || text.match(/ERROR:\s*(.+)/i);
+    return {
+      type: 'error',
+      message: errorMatch ? errorMatch[1].trim() : "Unknown error",
+    };
+  }
+  
+  return null;
+}
+
 // ==================== MAIN PLUGIN ====================
 export const PlanAutopilot = async ({ client, project, directory, worktree }) => {
-  log("Plan Autopilot Plugin loaded");
+  log("Plan Autopilot Plugin loaded v2.0");
 
   return {
     // Event hook for lifecycle management
@@ -217,6 +264,8 @@ export const PlanAutopilot = async ({ client, project, directory, worktree }) =>
           lastTrigger: null,
           retryCount: 0,
           notificationSent: false,
+          lastMessageContent: null,
+          phaseInProgress: false,
         });
       }
       
@@ -226,19 +275,190 @@ export const PlanAutopilot = async ({ client, project, directory, worktree }) =>
       }
     },
 
-    // Core autonomous execution hook
+    // Monitor assistant messages for phase completion patterns
+    "message.updated": async ({ event }) => {
+      const sessionId = event.properties?.sessionID || event.properties?.session_id;
+      if (!sessionId) return;
+
+      const state = getState(sessionId);
+      
+      try {
+        const message = event.properties?.message;
+        if (!message || message.role !== "assistant") return;
+
+        const content = message.content || "";
+        const textContent = typeof content === 'string' ? content : JSON.stringify(content);
+        
+        // Avoid processing same message twice
+        if (state.lastMessageContent === textContent) return;
+        state.lastMessageContent = textContent;
+
+        log(`Analyzing assistant message (length: ${textContent.length})`);
+        
+        // Detect patterns in the message
+        const detection = detectPhaseCompletion(textContent);
+        if (!detection) return;
+
+        log(`Pattern detected: ${detection.type}`);
+
+        // Handle completion
+        if (detection.type === 'all_complete') {
+          log("All phases completed detected in message");
+          
+          if (!state.notificationSent) {
+            const projectName = project?.name || "Unknown Project";
+            const message = formatCompletionNotification(projectName, 0, null, new Date().toISOString());
+            await sendTelegramNotification(message);
+            state.notificationSent = true;
+          }
+          return;
+        }
+
+        // Handle error
+        if (detection.type === 'error') {
+          log(`Error detected: ${detection.message}`);
+          
+          if (!state.notificationSent) {
+            const projectName = project?.name || "Unknown Project";
+            const message = formatErrorNotification(projectName, state.currentPhase, detection.message);
+            await sendTelegramNotification(message);
+            state.notificationSent = true;
+          }
+          return;
+        }
+
+        // Handle phase completion (next_phase or phase_complete)
+        if (detection.type === 'next_phase' || detection.type === 'phase_complete') {
+          if (state.phaseInProgress) {
+            log("Phase already in progress, skipping trigger");
+            return;
+          }
+
+          // Wait a bit for the agent to finish writing and plan.md to be updated
+          await new Promise(resolve => setTimeout(resolve, PHASE_COMPLETE_DELAY));
+          
+          // Read plan.md to check status
+          const planPath = `${directory}/${PLAN_FILE}`;
+          let planContent;
+          
+          try {
+            const readResult = await client.file.read({ query: { path: planPath } });
+            planContent = readResult.data?.content;
+          } catch (e) {
+            log("plan.md not found", "warn");
+            return;
+          }
+
+          if (!planContent) return;
+
+          const plan = parsePlanMd(planContent);
+          if (!plan) return;
+
+          log(`Plan status: ${plan.status}, Phases: ${plan.phases?.length || 0}`);
+
+          // Check if execution should be active
+          if (plan.status !== "running") {
+            if (plan.status === "error" && !state.notificationSent) {
+              const projectName = project?.name || "Unknown Project";
+              const message = formatErrorNotification(
+                projectName,
+                plan.currentPhase,
+                plan.error || "Unknown error"
+              );
+              await sendTelegramNotification(message);
+              state.notificationSent = true;
+            }
+            return;
+          }
+
+          // Check if all phases are complete
+          if (allPhasesComplete(plan)) {
+            log("All phases complete");
+            
+            if (!state.notificationSent) {
+              const projectName = project?.name || "Unknown Project";
+              const message = formatCompletionNotification(
+                projectName,
+                plan.phases.length,
+                null,
+                new Date().toISOString()
+              );
+              await sendTelegramNotification(message);
+              state.notificationSent = true;
+            }
+            return;
+          }
+
+          // Find next pending phase
+          const nextPhase = findNextPhase(plan);
+          if (!nextPhase) {
+            log("No pending phases found");
+            return;
+          }
+
+          // Loop prevention
+          if (state.lastTrigger === nextPhase.name) {
+            state.retryCount++;
+            if (state.retryCount >= MAX_RETRY_COUNT) {
+              log(`Max retries reached for phase: ${nextPhase.name}. Stopping.`, "warn");
+              return;
+            }
+          } else {
+            state.retryCount = 0;
+          }
+
+          state.lastTrigger = nextPhase.name;
+          state.currentPhase = nextPhase.name;
+          state.isExecuting = true;
+          state.phaseInProgress = true;
+
+          log(`Triggering next phase: ${nextPhase.name} (retry: ${state.retryCount})`);
+
+          // Trigger the next phase
+          try {
+            await client.session.prompt({
+              path: { id: sessionId },
+              body: {
+                parts: [{
+                  type: "text",
+                  text: `Continue plan execution. The next pending phase is: "${nextPhase.name}".
+
+Please implement this phase completely. When done:
+1. Update plan.md to mark this phase as completed
+2. Update Execution State section
+3. Write "SONRAKİ_FAZ: [next phase name]" to continue
+4. If this was the last phase, write "TÜM_FAZLAR_TAMAMLANDI"`
+                }]
+              }
+            });
+
+            // Reset phase in progress after a delay
+            setTimeout(() => {
+              state.phaseInProgress = false;
+            }, 5000);
+
+          } catch (error) {
+            log(`Error triggering next phase: ${error.message}`, "error");
+            state.phaseInProgress = false;
+          }
+        }
+
+      } catch (error) {
+        log(`Error in message.updated hook: ${error.message}`, "error");
+      }
+    },
+
+    // Fallback: session.idle hook for when agent actually becomes idle
     "session.idle": async (input, output) => {
       const sessionId = input.sessionID || input.session_id;
       if (!sessionId) return;
       
       const state = getState(sessionId);
       
+      // Only use this as fallback if message.updated didn't trigger
+      if (state.phaseInProgress) return;
+      
       try {
-        // Check if current agent is high-planner
-        // Note: This check may vary based on OpenCode version
-        // Fallback: always check plan.md regardless of agent
-        
-        // Read plan.md from current project directory
         const planPath = `${directory}/${PLAN_FILE}`;
         let planContent;
         
@@ -246,7 +466,6 @@ export const PlanAutopilot = async ({ client, project, directory, worktree }) =>
           const readResult = await client.file.read({ query: { path: planPath } });
           planContent = readResult.data?.content;
         } catch (e) {
-          // plan.md not found - nothing to execute
           return;
         }
 
@@ -255,142 +474,26 @@ export const PlanAutopilot = async ({ client, project, directory, worktree }) =>
         const plan = parsePlanMd(planContent);
         if (!plan) return;
 
-        log(`Plan status: ${plan.status}, Phases: ${plan.phases.length}, Completed: ${plan.completedPhases.length}`);
+        if (plan.status !== "running") return;
+        if (allPhasesComplete(plan)) return;
 
-        // Check if execution should be active
-        if (plan.status !== "running") {
-          // If status is error and we haven't notified, send notification
-          if (plan.status === "error" && !state.notificationSent) {
-            const projectName = project?.name || "Unknown Project";
-            const message = formatErrorNotification(
-              projectName,
-              plan.currentPhase,
-              plan.error || "Unknown error"
-            );
-            await sendTelegramNotification(message);
-            state.notificationSent = true;
-          }
-          return;
-        }
-
-        // Check if all phases are complete
-        if (allPhasesComplete(plan)) {
-          log("All phases complete. Sending completion notification.");
-          
-          if (!state.notificationSent) {
-            const projectName = project?.name || "Unknown Project";
-            const message = formatCompletionNotification(
-              projectName,
-              plan.phases.length,
-              null,
-              new Date().toISOString()
-            );
-            await sendTelegramNotification(message);
-            state.notificationSent = true;
-          }
-          return;
-        }
-
-        // Find next pending phase
         const nextPhase = findNextPhase(plan);
-        if (!nextPhase) {
-          log("No pending phases found, but not all complete. Waiting.");
-          return;
-        }
+        if (!nextPhase) return;
 
-        // Loop prevention
-        if (state.lastTrigger === nextPhase.name) {
-          state.retryCount++;
-          if (state.retryCount >= MAX_RETRY_COUNT) {
-            log(`Max retries reached for phase: ${nextPhase.name}. Stopping.`, "warn");
-            
-            // Update plan.md to error state
-            const errorMsg = `Max retries (${MAX_RETRY_COUNT}) reached for phase: ${nextPhase.name}`;
-            await client.session.prompt({
-              path: { id: sessionId },
-              body: {
-                noReply: true,
-                parts: [{
-                  type: "text",
-                  text: `The Plan Autopilot Plugin has reached max retries for phase "${nextPhase.name}". Please check plan.md and continue manually if needed.`
-                }]
-              }
-            });
-            return;
-          }
-        } else {
-          state.retryCount = 0;
-        }
+        log(`session.idle fallback: Triggering ${nextPhase.name}`);
 
-        state.lastTrigger = nextPhase.name;
-        state.currentPhase = nextPhase.name;
-        state.isExecuting = true;
-
-        log(`Triggering next phase: ${nextPhase.name} (retry: ${state.retryCount})`);
-
-        // Trigger the next phase via prompt
         await client.session.prompt({
           path: { id: sessionId },
           body: {
             parts: [{
               type: "text",
-              text: `Continue plan execution. The next pending phase is: "${nextPhase.name}". 
-
-Please implement this phase completely. When done:
-1. Update plan.md to mark this phase as completed
-2. Update Execution State section
-3. If there are more phases, write "SONRAKİ_FAZ: [next phase name]"
-4. If this was the last phase, write "TÜM_FAZLAR_TAMAMLANDI"`
+              text: `Continue plan execution. The next pending phase is: "${nextPhase.name}". Please implement this phase completely. When done, write "SONRAKİ_FAZ: [next phase name]" or "TÜM_FAZLAR_TAMAMLANDI" if complete.`
             }]
           }
         });
 
       } catch (error) {
-        log(`Error in session.idle hook: ${error.message}`, "error");
-      }
-    },
-
-    // Monitor assistant messages for completion patterns
-    "message.updated": async ({ event }) => {
-      const sessionId = event.properties?.sessionID || event.properties?.session_id;
-      if (!sessionId) return;
-
-      try {
-        const message = event.properties?.message;
-        if (!message || message.role !== "assistant") return;
-
-        const content = JSON.stringify(message.content || "");
-        
-        // Check for completion patterns
-        if (content.includes("TÜM_FAZLAR_TAMAMLANDI")) {
-          log("Completion pattern detected in assistant message");
-          
-          const state = getState(sessionId);
-          if (!state.notificationSent) {
-            const projectName = project?.name || "Unknown Project";
-            const message = formatCompletionNotification(projectName, 0, null, new Date().toISOString());
-            await sendTelegramNotification(message);
-            state.notificationSent = true;
-          }
-        }
-
-        // Check for error patterns
-        if (content.includes("HATA_OLUŞTU")) {
-          log("Error pattern detected in assistant message");
-          
-          const state = getState(sessionId);
-          if (!state.notificationSent) {
-            const errorMatch = content.match(/HATA_OLUŞTU:\s*(.+)/);
-            const errorMsg = errorMatch ? errorMatch[1] : "Unknown error";
-            const projectName = project?.name || "Unknown Project";
-            const message = formatErrorNotification(projectName, state.currentPhase, errorMsg);
-            await sendTelegramNotification(message);
-            state.notificationSent = true;
-          }
-        }
-
-      } catch (error) {
-        log(`Error in message.updated hook: ${error.message}`, "error");
+        log(`Error in session.idle fallback: ${error.message}`, "error");
       }
     },
 
@@ -427,7 +530,7 @@ to determine the next action. Ensure plan.md is up to date.
       if (state.isExecuting) {
         log("User attempted to stop during execution. Allowing stop.");
         state.isExecuting = false;
-        // State remains in sessions Map for potential resume
+        state.phaseInProgress = false;
       }
     },
   };
