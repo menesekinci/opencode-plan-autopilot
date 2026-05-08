@@ -21,6 +21,24 @@ Before starting, verify:
    - Confirm they want autonomous plan execution
    - Confirm they have Telegram for notifications (optional but recommended)
 
+3. **MCP Servers (Optional)**
+   The High Planner includes a **Research and Web Mode** that uses MCP servers for enhanced research. Check if user has these configured:
+   
+   ```bash
+   cat ~/.config/opencode/opencode.json | grep -A 5 "mcp"
+   ```
+   
+   **Recommended MCPs (optional):**
+   - `brave_search` - For web search during planning
+   - `playwright` - For browser automation
+   
+   **If user doesn't have MCPs:**
+   - System works fully without them
+   - Plans will be based on agent's training knowledge
+   - Ask if they want to add MCPs for enhanced research
+   - If yes, help them configure (see MCP Setup section at end)
+   - If no, proceed without MCPs
+
 ## Step-by-Step Installation
 
 ### Phase 1: Prepare Environment
@@ -405,6 +423,71 @@ rm ~/.config/opencode/plugins/plan-autopilot.js
 # Restart OpenCode
 opencode
 ```
+
+## Optional: MCP Setup for Enhanced Research
+
+If the user wants to add MCP servers for better research capabilities during planning:
+
+### Check Current MCPs
+
+```bash
+cat ~/.config/opencode/opencode.json | jq '.mcp'
+```
+
+### Add Brave Search MCP
+
+1. Help user get API key from https://brave.com/search/api/
+2. Add to `~/.config/opencode/opencode.json`:
+
+```json
+{
+  "mcp": {
+    "brave_search": {
+      "type": "local",
+      "command": ["npx", "-y", "@brave/brave-search-mcp-server", "--transport", "stdio"],
+      "environment": {
+        "BRAVE_API_KEY": "user-api-key"
+      }
+    }
+  }
+}
+```
+
+### Add Playwright MCP
+
+```json
+{
+  "mcp": {
+    "playwright": {
+      "type": "local",
+      "command": ["npx", "-y", "@playwright/mcp@latest"],
+      "enabled": true
+    }
+  }
+}
+```
+
+### When to Suggest MCPs
+
+**Suggest adding MCPs if:**
+- User's project involves modern/fast-changing technology
+- User needs current API documentation or pricing
+- User wants the best possible plan quality
+- User already has MCPs configured for other purposes
+
+**Don't push MCPs if:**
+- User wants a simple setup
+- User's project is well-documented/stable technology
+- User explicitly wants minimal configuration
+
+### MCP Cost Considerations
+
+| MCP | Free Tier | Paid Tier |
+|-----|-----------|-----------|
+| Brave Search | 2000 queries/month | $3 per 1000 queries |
+| Playwright | Unlimited | Free |
+
+**Note:** Restart OpenCode after adding MCPs.
 
 ## See Also
 

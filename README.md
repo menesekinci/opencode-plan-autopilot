@@ -40,6 +40,23 @@ You: [Receives Telegram notification when complete]
 - **Build-Level Power**: High Planner gets full implementation capabilities
 - **Graceful Degradation**: Falls back to normal mode if plugin fails
 
+## Prerequisites
+
+### Required
+- **OpenCode CLI** v1.14.41 or higher
+- **High Planner agent** (comes with OpenCode)
+
+### Optional (Recommended)
+The High Planner includes a **Research and Web Mode** section that encourages web verification for technology choices. While not strictly required, having these MCP servers configured enhances the planning quality:
+
+| MCP Server | Purpose | Why It's Helpful |
+|-----------|---------|------------------|
+| **Brave Search** (`@brave/brave-search-mcp-server`) | Web search | Verify current library versions, check documentation |
+| **Playwright** (`@playwright/mcp`) | Browser automation | Fetch web pages, verify live APIs |
+| **Scrapling** | Web content extraction | Extract content from documentation sites |
+
+**Note:** The system works without these MCPs. High Planner will still create plans and execute them autonomously. The MCPs just improve research quality. See [MCP Setup](#optional-mcp-setup) below.
+
 ## Quick Start
 
 ### For Users
@@ -384,6 +401,65 @@ Your plan.md should follow this structure:
 8. **Plugin sends prompt** → "Continue with next phase"
 9. **Agent implements next phase** → Repeat until complete
 10. **"TÜM_FAZLAR_TAMAMLANDI"** → Plugin sends Telegram completion notification
+
+## Optional MCP Setup
+
+The High Planner includes a **Research and Web Mode** that encourages verifying technology choices with current information. While the system works without MCPs, configuring these improves plan quality:
+
+### Brave Search MCP
+
+For web search capabilities during planning:
+
+```json
+{
+  "mcp": {
+    "brave_search": {
+      "type": "local",
+      "command": ["npx", "-y", "@brave/brave-search-mcp-server", "--transport", "stdio"],
+      "environment": {
+        "BRAVE_API_KEY": "your-api-key"
+      }
+    }
+  }
+}
+```
+
+**Get API Key:**
+1. Visit [Brave Search API](https://brave.com/search/api/)
+2. Sign up for free tier (2000 queries/month)
+3. Copy your API key
+
+### Playwright MCP
+
+For browser automation and web page fetching:
+
+```json
+{
+  "mcp": {
+    "playwright": {
+      "type": "local",
+      "command": ["npx", "-y", "@playwright/mcp@latest"],
+      "enabled": true
+    }
+  }
+}
+```
+
+### Why MCPs Are Optional
+
+**Without MCPs:**
+- High Planner still creates excellent plans
+- Execution mode works fully autonomously
+- Plugin functions normally
+- Research is based on agent's training knowledge
+
+**With MCPs:**
+- Plans include current technology versions
+- Documentation links are verified
+- API limits and pricing are up-to-date
+- Security recommendations are current
+
+**Recommendation:** Start without MCPs. Add them later if you need enhanced research capabilities.
 
 ## Contributing
 

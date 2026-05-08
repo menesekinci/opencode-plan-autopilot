@@ -14,10 +14,30 @@ This guide walks you through installing the Plan Autopilot system step by step.
 
 Before starting, ensure you have:
 
+### Required
 - **OpenCode CLI** v1.14.41 or higher installed
 - **Git** installed (for cloning)
 - **Telegram** account (for notifications)
 - Basic familiarity with OpenCode agents and plugins
+
+### Optional but Recommended
+The High Planner agent includes a **Research and Web Mode** section that encourages web verification for technology decisions. While the system works fully without these, configuring MCP servers improves plan quality:
+
+| MCP Server | Package | Purpose | Cost |
+|-----------|---------|---------|------|
+| **Brave Search** | `@brave/brave-search-mcp-server` | Web search for current docs/pricing | Free tier (2000 queries/month) |
+| **Playwright** | `@playwright/mcp` | Browser automation, web page fetching | Free |
+| **Scrapling** | `scrapling` (Python) | Web content extraction | Free |
+
+**Why optional?** The Plan Autopilot system is designed to work with any OpenCode installation. High Planner will still create excellent plans and execute them autonomously without MCPs. Research will simply use the agent's training knowledge rather than live web data.
+
+**When to add MCPs:**
+- If your plans involve modern/fast-changing technology
+- If you need current API documentation
+- If pricing or version accuracy is critical
+- If you want the best possible plan quality
+
+**Adding MCPs later:** You can start without MCPs and add them anytime. The system will automatically use them once configured.
 
 ### Check OpenCode Version
 
@@ -245,6 +265,67 @@ Müdahale gerekiyor. OpenCode'da "devam et" yazarak sürdürebilirsiniz.
   `.trim();
 }
 ```
+
+## Optional: Configure MCP Servers
+
+If you want enhanced research capabilities for your High Planner, configure these MCP servers in your `~/.config/opencode/opencode.json`:
+
+### Brave Search MCP
+
+1. Get API key from [Brave Search API](https://brave.com/search/api/) (free tier available)
+2. Add to your `opencode.json`:
+
+```json
+{
+  "mcp": {
+    "brave_search": {
+      "type": "local",
+      "command": ["npx", "-y", "@brave/brave-search-mcp-server", "--transport", "stdio"],
+      "environment": {
+        "BRAVE_API_KEY": "your-api-key-here"
+      }
+    }
+  }
+}
+```
+
+### Playwright MCP
+
+```json
+{
+  "mcp": {
+    "playwright": {
+      "type": "local",
+      "command": ["npx", "-y", "@playwright/mcp@latest"],
+      "enabled": true
+    }
+  }
+}
+```
+
+### Full Example opencode.json
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "brave_search": {
+      "type": "local",
+      "command": ["npx", "-y", "@brave/brave-search-mcp-server", "--transport", "stdio"],
+      "environment": {
+        "BRAVE_API_KEY": "your-api-key"
+      }
+    },
+    "playwright": {
+      "type": "local",
+      "command": ["npx", "-y", "@playwright/mcp@latest"],
+      "enabled": true
+    }
+  }
+}
+```
+
+**Note:** Restart OpenCode after adding MCPs.
 
 ## Verification
 
